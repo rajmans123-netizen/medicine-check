@@ -6,7 +6,7 @@ import { SALTS, BRANDS, saltByName } from './salts.js';
 
 // lower case, accents off, one character in for one character out (so marks found here line up with the original text)
 const fold = s => String(s || '').split('').map(c => { const d = c.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, ''); return d.length === 1 ? d : (d[0] || ' '); }).join('')
-  .replace(/[|]/g, 'l').replace(/[®™©]/g, ' ').replace(/(?<=[a-z])0(?=[a-z])/g, 'o').replace(/(?<=[a-z])1(?=[a-z])/g, 'l').replace(/(?<=[a-z])5(?=[a-z])/g, 's');
+  .replace(/[|]/g, 'l').replace(/[®™©]/g, ' ').replace(/(?<=[a-z])0(?=[a-z])/g, 'o').replace(/(?<=[a-z]{2})0(?![0-9])/g, 'o').replace(/(?<=[a-z])1(?=[a-z])/g, 'l').replace(/(?<=[a-z])5(?=[a-z])/g, 's');
 // words with where they start in the folded text; letters and digits split apart ("paracetamol650mg" -> paracetamol 650 mg)
 function tokens(t) {
   const out = []; const re = /[a-z]+|\d+(?:\.\d+)?/g; let m;
@@ -62,6 +62,8 @@ function wordHit(tok, pw, exact) {
 // a brand word: exact; a one-word brand of 5+ letters can also have up to 4 letters stuck on (ondememd: the (R) read as E) or be one letter off (7+ letters)
 function brandWord(tok, bw, n) {
   if (tok === bw) return true;
+  const lk = x => x.replace(/0/g, 'o').replace(/[1i]/g, 'l');   // the reader's look-alikes: 0/o and 1/i/l ("Doi0" = Dolo)
+  if (!/\d/.test(bw) && /[a-z]/.test(tok) && lk(tok) === lk(bw)) return true;
   if (n > 1 || bw.length < 5 || /\d/.test(bw) || tok[0] !== bw[0]) return false;
   if (tok.startsWith(bw) && tok.length - bw.length <= 4) return true;
   return bw.length >= 7 && lev(tok, bw, 1) <= 1;
@@ -90,7 +92,8 @@ function dates(raw) {   // every month/year date in the text, with the word in f
     if (name) { month = MON[name[1]]; year = yr(name[2]); }
     else {
       w = w.replace(/[o]/g, '0').replace(/[il|!]/g, '1').replace(/(\d)\s(?=\d)/g, '$1');   // letters the reader puts in numbers; "1 1/2027" -> "11/2027"
-      const m2 = w.match(/^(\d{1,2})\s*[\/\-.,]\s*(\d{4}|\d{2})(?!\d)/) || w.match(/^(\d{2})(\d{4}|\d{2})(?!\d)/);
+      // after a label, a 20xx year can run straight into the next word ("EXP.10/2026INCL" read as "10/20261ncu"): take its first 4 digits
+      const m2 = w.match(/^(\d{1,2})\s*[\/\-.,]\s*(20[2-4]\d)/) || w.match(/^(\d{1,2})\s*[\/\-.,]\s*(\d{4}|\d{2})(?!\d)/) || w.match(/^(\d{2})(\d{4}|\d{2})(?!\d)/);
       if (m2) { month = +m2[1]; year = yr(m2[2]); }
       var y4 = !!(m2 && m2[2].length === 4) || !!(name && name[2].length === 4);
     }

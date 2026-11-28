@@ -1,3 +1,4 @@
+import { readCanvas, load } from './paddle.js';
 // Reads a photo of a strip or box in this page with tesseract.js (WebAssembly). Only the reader and its English model are
 // downloaded, once; the photo itself is never sent anywhere.
 const TJS = 'https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js';
@@ -16,7 +17,6 @@ function worker() {
   })().catch(e => { workerP = null; throw e; });
   return workerP;
 }
-export const warmUp = () => worker().catch(() => { });
 
 // Two copies of the photo, about 1800 px wide (strip print is small), each contrast-stretched:
 // - grey: ordinary brightness; shiny foil's glare is the brightest 1% and is ignored when setting white
@@ -45,7 +45,9 @@ async function prep(file, maxW = 1800) {
     for (let j = 0, i = 0; j < n; j++, i += 4) { const t = Math.max(0, Math.min(255, (arr[j] - lo) * 255 / span)); o[i] = o[i + 1] = o[i + 2] = t; o[i + 3] = 255; }
     g.putImageData(d, 0, 0); return c;
   };
-  return { grey: canvasOf(lum, 0.99), ink: canvasOf(ink, 0.99) };
+  const kc = Math.min(1, 1600 / Math.max(W, H)), color = document.createElement('canvas'); color.width = Math.round(W * kc); color.height = Math.round(H * kc);
+  color.getContext('2d').drawImage(src, 0, 0, color.width, color.height);
+  return { grey: canvasOf(lum, 0.99), ink: canvasOf(ink, 0.99), color };
 }
 
 // a turned (and smaller) copy: strips print the medicine name and the expiry sideways, often in big letters
@@ -57,11 +59,12 @@ function turned(src, deg, maxSide) {
 }
 // Reads the photo the normal way first. If that finds no medicine name, or no expiry, it tries the photo turned sideways both ways
 // (and a scattered-text pass), keeping the text from every pass that found something. score(text) -> { salts, brand, exp }.
-export async function readPhoto(file, progress, score = () => ({ salts: 1, brand: false, exp: true })) {
+// The Tesseract passes (the helper): only the expiry pass when the medicine is already known, or all of them when nothing was found
+async function tesseractPasses(img, progress, score, start, onlyDate) {
   onProg = m => { if (m.status === 'recognizing text') progress?.(label, m.progress); else if (/loading|initializ/.test(m.status)) progress?.('Getting the reader ready (first time only)', m.progress); };
   let label = 'Getting the reader ready'; progress?.(label, 0);
-  const [w, img] = await Promise.all([worker(), prep(file)]);
-  const keep = []; let first = '', got = { salts: 0, brand: false, exp: false };
+  const w = await worker();
+  const keep = start ? [start] : []; let first = '', got = score(start || '');
   const words = t => (t.match(/[A-Za-z]{4,}/g) || []).length;   // how much real writing a pass found (which way up the strip is)
   const done = () => got.salts && got.exp;
   // thr: '2' = Sauvola (patch by patch: glare and shade on foil), '0' = Otsu (one cut: clean on the ink copy)
@@ -75,15 +78,32 @@ export async function readPhoto(file, progress, score = () => ({ salts: 1, brand
     return data.text;
   };
   try {
-    await pass(img.grey, 0, '6', 0, '2', 'Reading the medicine');
-    if (!got.exp) await pass(img.ink, 0, '11', 0, '0', 'Reading the expiry date');
-    if (!done()) {
-      // the strip's sideways writing: both ways at a middle size, then the way that had real words again smaller (big letters read better small)
-      const a = await pass(img.grey, 90, '11', 1100, '2', 'Reading the sideways writing');
-      const b = done() ? '' : await pass(img.grey, 270, '11', 1100, '2', 'Reading the sideways writing');
-      if (!done()) await pass(img.grey, words(a) >= words(b) ? 90 : 270, '11', 650, '2', 'Reading the big letters');
-      if (!done()) await pass(img.grey, 0, '11', 1100, '2', 'Reading the small print');
+    if (onlyDate) { await pass(img.ink, 0, '11', 0, '0', 'Looking for the expiry date'); }
+    else {
+      await pass(img.grey, 0, '6', 0, '2', 'Reading it another way');
+      if (!got.exp) await pass(img.ink, 0, '11', 0, '0', 'Looking for the expiry date');
+      if (!done()) {
+        const a = await pass(img.grey, 90, '11', 1100, '2', 'Reading the sideways writing');
+        const b = done() ? '' : await pass(img.grey, 270, '11', 1100, '2', 'Reading the sideways writing');
+        if (!done()) await pass(img.grey, words(a) >= words(b) ? 90 : 270, '11', 650, '2', 'Reading the big letters');
+      }
     }
   } finally { await w.setParameters({ tessedit_pageseg_mode: '6', thresholding_method: '2' }).catch(() => { }); onProg = null; }
-  return keep.length ? keep.join('\n') : first;
+  return keep.length ? keep.join('\n') : (start || first);
 }
+
+// The photo -> text with PaddleOCR (paddle.js), straight from a colour copy. Tesseract only runs if PaddleOCR can't load or run on this phone.
+// score(text) -> { salts (read from the ingredients, not guessed from a brand), brand, exp } (used by the Tesseract fallback)
+async function colorCopy(file, maxSide = 1600) {
+  const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(async () => {
+    const img = new Image(); img.src = URL.createObjectURL(file); await img.decode(); return img;
+  });
+  const k = Math.min(1, maxSide / Math.max(bmp.width, bmp.height)), c = document.createElement('canvas');
+  c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k); c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); return c;
+}
+export async function readPhoto(file, progress, score = () => ({ salts: 1, brand: false, exp: true })) {
+  progress?.('Getting the reader ready', 0);
+  try { return await readCanvas(await colorCopy(file), progress); }
+  catch (e) { console.warn('PaddleOCR could not run here, using Tesseract', e); return tesseractPasses(await prep(file), progress, score, '', false); }
+}
+export const warmUp = () => { load().catch(() => { }); };
