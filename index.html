@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Medicine Check · what's this medicine for?</title>
+<meta name="description" content="Scan any medicine strip or box. See what it's used for, before or after food, and if it's expired. Finds the same medicine twice in your box. Free, and nothing is uploaded.">
+<meta name="theme-color" content="#F1F5F5">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700;800&display=swap" rel="stylesheet">
+<style>
+/* A pharmacy shelf: white cards on a cool grey-green, teal ink, red for expired, and each use in its own colour. */
+:root { --bg: #F1F5F5; --card: #FFFFFF; --ink: #10201F; --soft: #5E6E6D; --line: #DCE5E4; --teal: #0B6E79; --tealbg: #E3F1F2;
+  --bad: #C62828; --badbg: #FDECEC; --good: #1E7D45; --goodbg: #E6F4EC; --warn: #A15C00; --warnbg: #FFF3DC;
+  --shadow: 0 1px 2px rgba(16,32,31,.06), 0 10px 28px rgba(16,32,31,.08); }
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 400 16.5px/1.5 'Sora', system-ui, sans-serif; -webkit-font-smoothing: antialiased; }
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 3px solid #2563EB; outline-offset: 2px; }
+.wrap { max-width: 560px; margin: 0 auto; padding: 20px 16px 48px; }
+.brand { display: flex; align-items: center; gap: 10px; }
+.brand svg { width: 36px; height: 36px; flex: none; }
+.brand b { font: 800 22px/1 'Sora', sans-serif; letter-spacing: -.02em; }
+h1 { margin: 18px 0 6px; font: 800 34px/1.06 'Sora', sans-serif; letter-spacing: -.035em; }
+.sub { margin: 0; color: var(--soft); font-size: 15.5px; }
+.start { display: grid; gap: 10px; margin-top: 18px; }
+.big { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 58px; border-radius: 16px; border: 0; background: var(--teal); color: #fff; font: 800 18px/1 'Sora', sans-serif; cursor: pointer; }
+.row3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.btn { display: flex; align-items: center; justify-content: center; text-align: center; min-height: 46px; padding: 6px 10px; border-radius: 13px; border: 1.5px solid var(--line); background: var(--card); font-weight: 700; font-size: 14.5px; line-height: 1.15; cursor: pointer; }
+.samples { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.samples button { border: 1.5px solid var(--line); background: var(--card); border-radius: 99px; padding: 6px 12px; font-size: 13.5px; font-weight: 600; }
+.typed { margin-top: 10px; background: var(--card); border: 1.5px solid var(--line); border-radius: 16px; padding: 10px; }
+.typed textarea { width: 100%; min-height: 84px; border: 0; outline: 0; resize: vertical; background: #F5F8F8; border-radius: 10px; padding: 10px 12px; font-size: 15px; }
+.typed .big { margin-top: 8px; width: 100%; min-height: 50px; font-size: 16px; }
+.inapp { margin: 0 2px; font-size: 13.5px; line-height: 1.4; color: #5c574f; background: #fff7df; border: 1px solid #f0dca0; border-radius: 12px; padding: 9px 12px; }
+/* the medicine box on the start page */
+.box { margin-top: 26px; }
+.boxhead { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.boxhead button { border: 0; background: none; color: var(--soft); font-weight: 700; font-size: 13.5px; text-decoration: underline; }
+.boxlist { display: grid; gap: 8px; margin-top: 8px; }
+.item { display: grid; grid-template-columns: 1fr auto; gap: 4px 10px; align-items: center; background: var(--card); border-radius: 14px; padding: 11px 13px; box-shadow: var(--shadow); text-align: left; border: 0; width: 100%; }
+.item b { font-weight: 800; font-size: 15.5px; line-height: 1.2; }
+.item .uses { grid-column: 1; display: flex; flex-wrap: wrap; gap: 5px; }
+.item .exp { grid-row: 1 / span 2; grid-column: 2; }
+.warnbox { background: var(--warnbg); border: 2px solid #F0B33C; color: #5A3500; border-radius: 14px; padding: 10px 13px; font-size: 14.5px; font-weight: 600; }
+.warnbox b { font-weight: 800; }
+/* reading */
+.scan { margin-top: 18px; position: relative; border-radius: 18px; overflow: hidden; background: #000; box-shadow: var(--shadow); }
+.scan img { display: block; width: 100%; max-height: 60vh; object-fit: contain; opacity: .92; }
+.scan .bar { position: absolute; left: 0; right: 0; height: 80px; top: 0; background: linear-gradient(transparent, rgba(11,110,121,.35) 85%, #2FD3DF); border-bottom: 3px solid #2FD3DF; animation: sweep 1.5s ease-in-out infinite alternate; }
+@keyframes sweep { from { transform: translateY(-80px); } to { transform: translateY(calc(60vh - 10px)); } }
+.scan .say { position: absolute; left: 12px; right: 12px; bottom: 12px; background: rgba(16,32,31,.86); color: #fff; border-radius: 12px; padding: 10px 14px; font-weight: 700; }
+/* the result */
+.head { margin-top: 16px; background: var(--card); border-radius: 20px; padding: 16px 16px 14px; box-shadow: var(--shadow); }
+.head .name { font: 800 26px/1.1 'Sora', sans-serif; letter-spacing: -.02em; }
+.head .what { margin-top: 4px; color: var(--soft); font-weight: 600; font-size: 14.5px; }
+.forlbl { margin-top: 12px; font: 800 12.5px/1 'Sora', sans-serif; letter-spacing: .1em; text-transform: uppercase; color: var(--soft); }
+.tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.tag { display: inline-flex; align-items: center; gap: 6px; border-radius: 10px; padding: 6px 11px; font-weight: 800; font-size: 15.5px; color: #fff; line-height: 1.15; }
+.tag.small { font-size: 12.5px; padding: 3px 8px; border-radius: 7px; }
+.usesline { margin-top: 8px; font-size: 16px; font-weight: 600; }
+.chips { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.chip { border-radius: 14px; padding: 10px 12px; font-weight: 800; font-size: 15px; line-height: 1.2; }
+.chip span { display: block; font-weight: 600; font-size: 12.5px; opacity: .85; margin-bottom: 2px; text-transform: uppercase; letter-spacing: .06em; }
+.chip.exp-expired { background: var(--bad); color: #fff; }
+.chip.exp-soon { background: var(--warnbg); color: #6A3E00; border: 2px solid #F0B33C; }
+.chip.exp-ok { background: var(--goodbg); color: var(--good); }
+.chip.exp-none, .chip.food { background: var(--tealbg); color: var(--teal); }
+.exppill { display: inline-block; border-radius: 99px; padding: 3px 9px; font-size: 12.5px; font-weight: 800; white-space: nowrap; }
+.exppill.expired { background: var(--bad); color: #fff; } .exppill.soon { background: #FFE6A8; color: #6A3E00; } .exppill.ok { background: var(--goodbg); color: var(--good); } .exppill.none { background: #EEF2F2; color: var(--soft); }
+.rx { margin-top: 10px; display: flex; gap: 10px; align-items: flex-start; background: #FFF0F3; border: 1.5px solid #F3B9C6; color: #7A1230; border-radius: 14px; padding: 10px 12px; font-size: 14.5px; font-weight: 700; }
+.rx svg { width: 20px; height: 20px; flex: none; margin-top: 1px; }
+h2 { margin: 22px 0 8px; font: 800 13px/1.2 'Sora', sans-serif; letter-spacing: .1em; text-transform: uppercase; color: var(--soft); }
+.salts { display: grid; gap: 8px; }
+.salt { background: var(--card); border-radius: 14px; padding: 11px 14px; box-shadow: var(--shadow); border-left: 7px solid var(--teal); }
+.salt b { font-weight: 800; font-size: 16.5px; }
+.salt .st { font-weight: 700; color: var(--soft); font-size: 14.5px; }
+.salt p { margin: 3px 0 0; font-size: 14.5px; }
+.salt .k { color: var(--soft); font-size: 13.5px; font-weight: 600; }
+.notes { display: grid; gap: 8px; margin-top: 10px; }
+.note { background: var(--warnbg); border-radius: 12px; padding: 9px 12px; font-size: 14.5px; font-weight: 600; color: #5A3500; }
+.read { background: var(--card); border-radius: 16px; padding: 12px 14px; box-shadow: var(--shadow); font-size: 13.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word; color: var(--soft); max-height: 210px; overflow: auto; }
+.read mark { background: #C9EEF1; color: var(--ink); border-radius: 4px; padding: 0 2px; font-weight: 700; }
+.acts { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; margin-top: 16px; }
+.acts .btn.main { background: var(--teal); color: #fff; border-color: var(--teal); }
+.none { margin-top: 18px; background: var(--card); border-radius: 18px; padding: 16px; box-shadow: var(--shadow); }
+.none b { font: 800 22px/1.15 'Sora', sans-serif; }
+.limits { margin-top: 26px; font-size: 13.5px; color: var(--soft); }
+.limits b { color: var(--ink); }
+footer { margin-top: 20px; text-align: center; font-size: 13px; color: var(--soft); }
+footer a { color: inherit; }
+/* the in-app camera */
+.camview { position: fixed; inset: 0; z-index: 90; background: #000; }
+.camview video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.guide { position: absolute; left: 6%; right: 6%; top: 22%; height: 40%; border-radius: 18px; box-shadow: 0 0 0 9999px rgba(0,0,0,.42); }
+.guide i { position: absolute; width: 34px; height: 34px; border: 5px solid #fff; }
+.guide i:nth-child(1) { left: -3px; top: -3px; border-right: 0; border-bottom: 0; border-radius: 18px 0 0 0; }
+.guide i:nth-child(2) { right: -3px; top: -3px; border-left: 0; border-bottom: 0; border-radius: 0 18px 0 0; }
+.guide i:nth-child(3) { left: -3px; bottom: -3px; border-right: 0; border-top: 0; border-radius: 0 0 0 18px; }
+.guide i:nth-child(4) { right: -3px; bottom: -3px; border-left: 0; border-top: 0; border-radius: 0 0 18px 0; }
+.guide .sweep { position: absolute; left: 0; right: 0; height: 4px; background: #2FD3DF; box-shadow: 0 0 18px 6px rgba(47,211,223,.6); top: 0; }
+.camhint { position: absolute; left: 16px; right: 16px; top: calc(22% - 64px); text-align: center; color: #fff; font-weight: 700; font-size: 15.5px; margin: 0; text-shadow: 0 1px 6px rgba(0,0,0,.6); }
+.camtop { position: absolute; left: 0; right: 0; top: 0; padding: calc(12px + env(safe-area-inset-top)) 14px 12px; display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.camtop button { width: 44px; height: 44px; border-radius: 50%; border: 0; background: rgba(0,0,0,.45); color: #fff; font-size: 20px; font-weight: 800; }
+.camtop button.on { background: #FFE27A; color: #000; }
+.cambar { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 0 calc(28px + env(safe-area-inset-bottom)); display: flex; justify-content: center; }
+.shutter { width: 78px; height: 78px; border-radius: 50%; border: 5px solid #fff; background: var(--teal); box-shadow: 0 0 0 4px rgba(0,0,0,.25); }
+.shutter:active { transform: scale(.94); }
+.shutter:disabled { opacity: .6; }
+.zoombtn { position: absolute; left: calc(50% - 39px - 92px); top: 30px; width: 54px; height: 54px; border-radius: 50%; border: 0; background: rgba(0,0,0,.5); color: #fff; font-weight: 800; font-size: 16px; }
+.zoombtn.on { background: rgba(255,255,255,.92); color: var(--ink); }
+.focusring { position: fixed; width: 76px; height: 76px; margin: -38px 0 0 -38px; border: 3px solid #FFE27A; border-radius: 50%; pointer-events: none; z-index: 95; opacity: 0; }
+.focusring.go { animation: ring .9s ease-out; }
+@keyframes ring { 0% { transform: scale(1.4); opacity: 1; } 60% { transform: scale(1); opacity: 1; } 100% { transform: scale(1); opacity: 0; } }
+.toast { position: fixed; left: 50%; bottom: 40px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 12px; font-weight: 700; z-index: 70; max-width: calc(100% - 32px); }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect x="2" y="2" width="36" height="36" rx="10" fill="#0B6E79"/><g transform="rotate(-40 20 20)"><rect x="9" y="14" width="22" height="12" rx="6" fill="#fff"/><rect x="20" y="14" width="11" height="12" rx="0" fill="#9BE3E8"/><path d="M31 20a6 6 0 0 1-6 6h-5V14h5a6 6 0 0 1 6 6Z" fill="#9BE3E8"/></g></svg><b>Medicine Check</b></div>
+
+  <section id="start">
+    <h1>What's this medicine for?</h1>
+    <p class="sub">Scan any strip or box. See what it's used for, before or after food, and if it's expired. Free, and nothing is uploaded.</p>
+    <div class="start">
+      <button class="big" id="scanBtn" type="button"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2M7 12h10"/></svg>Scan a medicine</button><input type="file" id="cam" accept="image/*" capture="environment" hidden>
+      <p class="inapp" id="inapp" hidden>Opened from Instagram? For the live camera, tap <b>⋮</b> (top right) and <b>Open in Chrome</b> or <b>Open in Safari</b>. Or just tap Scan to take a photo.</p>
+      <div class="row3">
+        <label class="btn">Pick a photo<input type="file" id="pick" accept="image/*" hidden></label>
+        <button class="btn" id="typeBtn" type="button">Type a name</button>
+        <button class="btn" id="sampleBtn" type="button">Try a sample</button>
+      </div>
+    </div>
+    <div class="samples" id="samples" hidden></div>
+    <div class="typed" id="typed" hidden>
+      <textarea id="typedText" spellcheck="false" placeholder="A medicine name (Dolo 650, Pan-D) or what's written on the strip, e.g.&#10;Paracetamol IP 650 mg"></textarea>
+      <button class="big" id="typedGo" type="button">Check it</button>
+    </div>
+    <div class="box" id="box" hidden>
+      <div class="boxhead"><h2 style="margin:0">My medicine box</h2><button type="button" id="clearBox">Clear</button></div>
+      <div class="notes" id="boxWarn"></div>
+      <div class="boxlist" id="boxList"></div>
+    </div>
+  </section>
+
+  <section id="reading" hidden>
+    <div class="scan"><img id="photo" alt="The medicine"><div class="bar"></div><div class="say" id="readSay">Reading the medicine…</div></div>
+  </section>
+
+  <section id="result" hidden>
+    <div id="found">
+      <div class="head">
+        <div class="name" id="rName"></div>
+        <div class="what" id="rWhat"></div>
+        <div class="forlbl">Used for</div>
+        <div class="tags" id="rTags"></div>
+        <div class="usesline" id="rUses"></div>
+        <div class="chips"><div class="chip" id="rExp"></div><div class="chip food" id="rFood"></div></div>
+        <div class="rx" id="rRx" hidden><svg viewBox="0 0 24 24" fill="none" stroke="#7A1230" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg><span id="rRxText"></span></div>
+      </div>
+      <div class="notes" id="rNotes"></div>
+      <h2 id="rInsideT">What's inside</h2>
+      <div class="salts" id="rSalts"></div>
+    </div>
+    <div class="none" id="notFound" hidden><b>Couldn't find a medicine name.</b><p class="sub" id="notFoundWhy" style="margin-top:6px">Scan the side that says "Each tablet contains", closer and in good light, or type the name.</p></div>
+    <h2>The text it read</h2>
+    <div class="read" id="rRead"></div>
+    <div class="acts"><button class="btn main" id="addBtn" type="button">Add to my box</button><button class="btn" id="againBtn" type="button">Scan another</button><button class="btn" id="shareBtn" type="button">Send to family</button></div>
+    <div class="acts" style="grid-template-columns:1fr 1fr;margin-top:8px"><button class="btn" id="fixBtn" type="button">Fix the text</button><button class="btn" id="homeBtn" type="button">My box</button></div>
+  </section>
+
+  <p class="limits"><b>General information, not medical advice.</b> It tells you what a medicine is usually used for, from the generic names printed on the strip. It never tells you which medicine to take or how much: always follow your doctor's prescription and the leaflet, and ask your pharmacist when unsure. It knows about 400 common medicines; a blurry photo can miss a word, so check the text it read. In an emergency, call 108. The first scan downloads the reader (a few MB); your photo never leaves your phone.</p>
+  <footer>Medicine Check · built with Claude by <a href="https://instagram.com/raj_triess">Raj Tries</a> · free and open source</footer>
+</main>
+<div class="camview" id="camview" hidden>
+  <video id="video" playsinline muted autoplay></video>
+  <div class="guide" id="guide"><i></i><i></i><i></i><i></i></div>
+  <p class="camhint" id="camhint">Fit the medicine name in the box</p>
+  <div class="camtop"><button type="button" id="camClose" aria-label="Close the camera">✕</button><button type="button" id="torch" aria-label="Torch" hidden>⚡</button></div>
+  <div class="cambar"><button type="button" class="zoombtn" id="zoom" aria-label="Zoom" hidden>2×</button><button type="button" class="shutter" id="shutter" aria-label="Scan"></button></div>
+  <div class="focusring" id="ring" hidden></div>
+</div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
