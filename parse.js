@@ -149,8 +149,13 @@ export function title(r) {
   const ss = r.salts; if (!ss.length) return '';
   return ss.length === 1 ? ss[0].salt.name + (ss[0].strength ? ' ' + ss[0].strength : '') : ss.slice(0, 3).map(s => s.salt.name).join(' + ') + (ss.length > 3 ? ' + more' : '');
 }
-// the same medicine scanned twice: same name and the same salts
-export const sameMedicine = (a, b) => title(a) === title(b) && a.salts.map(s => s.salt.id).sort().join() === b.salts.map(s => s.salt.id).sort().join();
+// the same strip scanned twice: the same salts AND the same brand (or, if no brand was read, the same expiry). Two different brands of the
+// same medicine (Dolo and Crocin, both paracetamol 650 mg) are NOT the same strip: that's exactly the double dose to warn about.
+export function sameMedicine(a, b) {
+  if (a.salts.map(s => s.salt.id + s.strength).sort().join() !== b.salts.map(s => s.salt.id + s.strength).sort().join()) return false;
+  if (a.brand || b.brand) return a.brand === b.brand;
+  return !!(a.expiry && b.expiry && a.expiry.month === b.expiry.month && a.expiry.year === b.expiry.year);
+}
 // a typed name: a brand ("dolo 650") or a salt ("paracetamol")
 export function lookup(q) {
   const r = read(q); if (r.salts.length) return r;
