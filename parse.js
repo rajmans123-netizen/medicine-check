@@ -78,7 +78,7 @@ function dates(raw) {   // every month/year date in the text, with the word in f
     if (!month || month > 12 || year < 2000 || year > 2045) continue;
     if (/(rs|inr|mrp|₹|price)\W{0,6}$/.test(t.slice(Math.max(0, m.index - 10), m.index + (m[1] ? m[1].length : 0)))) continue;   // a price, not a date
     const label = m[1] ? (/^(exp|e\.?\s?d|use|best)/.test(m[1]) ? 'exp' : 'mfg') : '';
-    out.push({ month, year, label, at: m.index });
+    out.push({ month, year, label, at: m.index, y4: (m[3] || m[4] || m[6]).length === 4 });
   }
   // after an EXP / MFG label the printer's dotted dates come out loose: "EXP 11 2027", "EXP.112027", "FXP.11/27", "Exp.Dt: 1 1/2027", "EXP O7/2O28".
   // Read the few characters after each label with looser rules (they're only trusted because of the label).
@@ -92,22 +92,47 @@ function dates(raw) {   // every month/year date in the text, with the word in f
       w = w.replace(/[o]/g, '0').replace(/[il|!]/g, '1').replace(/(\d)\s(?=\d)/g, '$1');   // letters the reader puts in numbers; "1 1/2027" -> "11/2027"
       const m2 = w.match(/^(\d{1,2})\s*[\/\-.,]\s*(\d{4}|\d{2})(?!\d)/) || w.match(/^(\d{2})(\d{4}|\d{2})(?!\d)/);
       if (m2) { month = +m2[1]; year = yr(m2[2]); }
+      var y4 = !!(m2 && m2[2].length === 4) || !!(name && name[2].length === 4);
     }
     if (!month || month > 12 || year < 2000 || year > 2045) continue;
     const label = /^(e|f|use|best)/.test(L[1]) ? 'exp' : 'mfg', at = L.index;
-    if (!out.some(d => d.month === month && d.year === year && Math.abs(d.at - at) < 30)) out.push({ month, year, label, at });
+    if (!out.some(d => d.month === month && d.year === year && Math.abs(d.at - at) < 30)) out.push({ month, year, label, at, y4 });
     else for (const d of out) if (d.month === month && d.year === year && !d.label) d.label = label;
   }
+  // anywhere: month + a 20xx year with one garbled separator ("11f2024", "11;2024", "10/2026"), labelled by the letters just before it,
+  // which the reader also garbles ("XP.", "CXP.", "E*P.", "MEG."). A date with no separator at all needs a label.
+  const LOOSE = /(?<![\d.])(0?[1-9]|1[0-2])\s?([\/\-.,;:|fil£]?)\s?(20[2-4]\d)(?!\d)/g; let G;
+  while ((G = LOOSE.exec(t))) {
+    const month = +G[1], year = +G[3], at = G.index, label = labelBefore(t, at);
+    if (!G[2] && !label) continue;
+    if (/(rs|inr|mrp|₹|price)\W{0,6}$/.test(t.slice(Math.max(0, at - 10), at))) continue;
+    const have = out.find(d => d.month === month && d.year === year && Math.abs(d.at - at) < 30);
+    if (have) { if (!have.label) have.label = label; } else out.push({ month, year, label, at, y4: true });
+  }
+  for (const d of out) if (!d.label) d.label = labelBefore(t, d.at);
   out.sort((x, y) => x.at - y.at);
   // a label on its own line just above or before the date ("EXP.\n06/2026"): look back a few characters
   for (const d of out) if (!d.label) { const back = t.slice(Math.max(0, d.at - 16), d.at); if (/exp|e\.d|use\s*b/.test(back)) d.label = 'exp'; else if (/mf[gd]|mfd|manuf/.test(back)) d.label = 'mfg'; }
   return out;
+}
+// the few letters right before a date, as the reader garbles them: two of E-X-P in place ("exp", "xp", "cxp", "e*p", "ekp") = expiry;
+// two of M-F-G ("mfg", "meg", "mfd", "mfo") = made on
+function labelBefore(t, at) {
+  const back = t.slice(Math.max(0, at - 14), at).replace(/\s*(?:date|dt|d)?\W*$/, '');
+  if (/(use\s*(?:before|by)|best\s*before|expiry|e\.\s?d)$/.test(back)) return 'exp';
+  if (/(manufactured|mfd|m\.f\.g)$/.test(back)) return 'mfg';
+  const w = back.slice(-3).padStart(3, ' ');
+  const e = (w[0] === 'e') + (/[xk]/.test(w[1])) + (w[2] === 'p'), m = (w[0] === 'm') + (/[fe]/.test(w[1])) + (/[gdo9]/.test(w[2]));
+  if (e >= 2 || /xp$/.test(back)) return 'exp';
+  if (m >= 2) return 'mfg';
+  return '';
 }
 export function expiry(raw) {
   const ds = dates(raw); if (!ds.length) return null;
   let e = ds.find(d => d.label === 'exp');
   if (!e) { const others = ds.filter(d => d.label !== 'mfg'); if (ds.some(d => d.label === 'mfg') && others.length) e = others[others.length - 1]; }
   if (!e && ds.length >= 2) e = ds.slice().sort((a, b) => a.year - b.year || a.month - b.month).pop();   // two dates, no labels read: the later one
+  if (!e && ds.length === 1) { const d = ds[0], now = new Date(); if (d.y4 && d.year * 12 + d.month > now.getFullYear() * 12 + now.getMonth() + 1) e = d; }   // one future date (full 4-digit year) can't be the made-on date; a cut-off "10/29" isn't trusted
   if (!e) return null;
   return { month: e.month, year: e.year, sure: e.label === 'exp' };
 }

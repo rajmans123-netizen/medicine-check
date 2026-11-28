@@ -5,13 +5,14 @@ import { GROUPS } from './salts.js';
 import { readPhoto, warmUp } from './ocr.js';
 const $ = id => document.getElementById(id);
 const store = { get(k, d) { try { const v = localStorage.getItem('mc.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem('mc.' + k, JSON.stringify(v)); } catch { } } };
-const S = { text: '', typed: false, r: null };
+const S = { text: '', typed: false, r: null, merge: null };
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 function toast(t) { document.querySelectorAll('.toast').forEach(x => x.remove()); const e = el('div', 'toast', t); document.body.append(e); setTimeout(() => e.remove(), 2600); }
 function show(id) { for (const s of ['start', 'reading', 'result']) $(s).hidden = s !== id; }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const when = e => `${MONTHS[e.month - 1]} ${e.year}`;
 const FOOD = { before: 'Before food', after: 'After food', with: 'With food', empty: 'Empty stomach', any: 'With or without food' };
+const sameSalts = (a, b) => a.salts.map(s => s.salt.id).sort().join() === b.salts.map(s => s.salt.id).sort().join();
 const HELPER = /helps|booster|in cold tablets|in ors|in multivitamins|in cough syrups|in pain tablets|with enzymes/i;
 
 // ---------------------------------------------------------------- one medicine
@@ -62,7 +63,9 @@ export function renderBox() {
   const expired = items.filter(it => rank(it) === 0);
   if (expired.length) warn.append(el('div', 'warnbox', `${expired.length} ${expired.length > 1 ? 'medicines have' : 'medicine has'} expired: ${expired.map(i => i.name).join(', ')}.`));
   for (const o of overlaps(items)) {
-    const w = el('div', 'warnbox'); w.append(el('b', '', o.kind === 'same' ? `Same medicine twice: ${o.salt.name.toLowerCase()}. ` : 'Two NSAID painkillers. '), `${o.items.map(i => i.name).join(' and ')}. Don’t take them together.`); warn.append(w);
+    const twin = o.kind === 'same' && o.items.every(i => sameSalts(i, o.items[0]));
+    const w = el('div', 'warnbox'); w.append(el('b', '', o.kind === 'same' ? `Same medicine twice: ${o.salt.name.toLowerCase()}. ` : 'Two NSAID painkillers. '),
+      `${o.items.map(i => i.name).join(' and ')}. ${twin ? 'One strip scanned twice? Remove one. Different strips? Don’t take both at once.' : 'Don’t take them together.'}`); warn.append(w);
   }
   for (const it of items.sort((x, y) => rank(x) - rank(y))) {
     const row = el('button', 'item'); row.type = 'button'; row.append(el('b', '', it.name));
@@ -73,8 +76,13 @@ export function renderBox() {
 }
 
 // ---------------------------------------------------------------- the result
-export function useText(text, typed = false) {
-  S.text = String(text || '').trim(); S.typed = typed;
+export function useText(text, typed = false, fromScan = false) {
+  text = String(text || '').trim();
+  if (fromScan && S.merge && Date.now() - S.merge.at < 180000) {   // the other side of the same strip: one medicine from both scans
+    const old = S.merge.text; text = `${text}\n${old}`;
+    const b = box(), it = b.find(x => x.text === old); if (it) { it.text = text; it.name = title(read(text)); store.set('box', b); }
+  }
+  S.merge = null; S.text = text; S.typed = typed;
   if (!S.text) { show('start'); $('typed').hidden = false; toast('Type a medicine name or what the strip says.'); return; }
   render(); show('result'); window.scrollTo({ top: 0 });
   if (history.state?.v !== 'result') history.pushState({ v: 'result' }, '');   // Back from a result goes to the start, not out of the app
@@ -86,7 +94,15 @@ export function render() {
   const rd = $('rRead'); rd.textContent = ''; let pos = 0;
   for (const m of r.marks) { if (m.a < pos) continue; rd.append(r.text.slice(pos, m.a), el('mark', '', r.text.slice(m.a, m.b))); pos = m.b; }
   rd.append(r.text.slice(pos)); $('readWrap').open = !found;
-  if (!found) { $('notFoundWhy').textContent = S.typed ? 'Try the generic name printed on the strip, like "Paracetamol" or "Pantoprazole".' : 'Scan the side that says "Each tablet contains", closer and in good light, or type the name.'; return; }
+  $('scanExpBtn').hidden = !found || !!r.expiry || S.typed;
+  if (!found) {
+    // the back of a strip often has only the batch, MFG and EXP: keep the expiry it read, then scan the side with the name
+    const [ecls, etxt] = expText(r.expiry), hasExp = ecls !== 'none';
+    $('notFoundHead').textContent = hasExp ? `${etxt.replace('Expired · ', 'Expired in ')}.` : "Couldn't find a medicine name.";
+    $('notFoundWhy').textContent = hasExp ? 'No medicine name on this side. Scan the side with the name, and both scans become one medicine.'
+      : S.typed ? 'Try the generic name printed on the strip, like "Paracetamol" or "Pantoprazole".' : 'Scan the side that says "Each tablet contains", closer and in good light, or type the name.';
+    $('scanNameBtn').hidden = !hasExp; return;
+  }
   const have = inBox(); $('addBtn').textContent = have ? 'Remove from my box' : 'Add to my box'; $('addBtn').classList.toggle('quiet', !!have);
   // the top card: name, what's in it, used for, expiry, when, prescription
   $('rName').textContent = title(r);
@@ -103,8 +119,10 @@ export function render() {
   const shared = new Set(), others = boxItems().filter(it => it.src.text !== S.text && !sameMedicine(it, r));
   for (const o of overlaps([{ ...r, me: true }, ...others]).filter(o => o.items.some(i => i.me))) {
     if (o.salt) shared.add(o.salt.id);
-    const names = o.items.filter(i => !i.me).map(i => i.name), many = names.length > 1;
-    notes.append(el('div', 'note', o.kind === 'same' ? `${names.join(' and ')} in your box also ${many ? 'have' : 'has'} ${o.salt.name.toLowerCase()}. Don’t take them together.` : `${names.join(' and ')} in your box ${many ? 'are' : 'is'} also an NSAID painkiller. Don’t take two together.`));
+    const others_ = o.items.filter(i => !i.me), names = others_.map(i => i.name), many = names.length > 1;
+    const twin = o.kind === 'same' && others_.every(i => sameSalts(i, r));
+    notes.append(el('div', 'note', twin ? `${names.join(' and ')} in your box ${many ? 'are' : 'is'} the same medicine. One strip scanned twice? Keep one. Different strips? Don’t take both at once.`
+      : o.kind === 'same' ? `${names.join(' and ')} in your box also ${many ? 'have' : 'has'} ${o.salt.name.toLowerCase()}. Don’t take them together.` : `${names.join(' and ')} in your box ${many ? 'are' : 'is'} also an NSAID painkiller. Don’t take two together.`));
   }
   const seen = new Set();
   for (const s of r.salts) {
@@ -126,7 +144,7 @@ export function render() {
 const looksRight = t => { const r = read(t); return { salts: r.fromBrand ? 0 : r.salts.length, brand: !!r.brand, exp: !!r.expiry }; };   // how much a pass of the reader found
 async function fromPhoto(file) {
   show('reading'); $('photo').src = URL.createObjectURL(file); $('readSay').textContent = 'Getting the reader ready…';
-  try { useText(await readPhoto(file, (what, p) => { $('readSay').textContent = `${what}… ${Math.round((p || 0) * 100)}%`; }, looksRight), false); }
+  try { useText(await readPhoto(file, (what, p) => { $('readSay').textContent = `${what}… ${Math.round((p || 0) * 100)}%`; }, looksRight), false, true); }
   catch (e) { show('start'); toast(e.message || 'Could not read that photo. Type the name instead.'); }
 }
 const SAMPLES = [
@@ -157,7 +175,9 @@ function setExpiry(m, y) {
   const b = box(), it = b.find(x => x.text === old); if (it) { it.text = S.text; store.set('box', b); }
   render(); renderBox();
 }
-$('againBtn').onclick = () => $('scanBtn').onclick();
+$('againBtn').onclick = () => { S.merge = null; $('scanBtn').onclick(); };
+const scanOtherSide = () => { S.merge = { text: S.text, at: Date.now() }; $('scanBtn').onclick(); };
+$('scanExpBtn').onclick = scanOtherSide; $('scanNameBtn').onclick = scanOtherSide;
 $('clearBox').onclick = () => { if (confirm('Remove every medicine from your box list? (This only clears the list on this phone.)')) { store.set('box', []); renderBox(); } };
 $('fixBtn').onclick = () => { show('start'); $('samples').hidden = true; $('typed').hidden = false; $('typedText').value = S.text; $('typed').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
 $('shareBtn').onclick = async () => {
@@ -275,7 +295,7 @@ async function shoot() {
   const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.95));
   try {
     const text = await readPhoto(blob, (what, p) => { $('camhint').textContent = `${what}… ${Math.round((p || 0) * 100)}%`; }, looksRight);
-    closeCamera(true); history.replaceState({ v: 'result' }, ''); useText(text, false);
+    closeCamera(true); history.replaceState({ v: 'result' }, ''); useText(text, false, true);
   } catch (e) { closeCamera(); toast(e.message || 'Could not read that. Try again, a hand away from the strip.'); }
 }
 $('scanBtn').onclick = () => { if (noLive || !navigator.mediaDevices?.getUserMedia) $('cam').click(); else openCamera(); };

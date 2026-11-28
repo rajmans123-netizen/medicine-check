@@ -18,21 +18,34 @@ function worker() {
 }
 export const warmUp = () => worker().catch(() => { });
 
-// grey, contrast stretched, about 1800 px wide: strip print is small. Shiny foil has bright glare and dark print, so the stretch
-// ignores the brightest 1% (the glare) when it sets white.
+// Two copies of the photo, about 1800 px wide (strip print is small), each contrast-stretched:
+// - grey: ordinary brightness; shiny foil's glare is the brightest 1% and is ignored when setting white
+// - ink: the darkest of red, green and blue, smoothed 3x3. Printed ink (blue, black, red) stays dark and grey foil stays light,
+//   so the embossed diamond pattern on foil fades and the batch / MFG / EXP print stands out
 async function prep(file, maxW = 1800) {
   const bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(async () => {
     const img = new Image(); img.src = URL.createObjectURL(file); await img.decode(); return img;
   });
-  const w0 = bmp.width, h0 = bmp.height, k = Math.min(2.2, maxW / w0, maxW * 2 / h0);
-  const c = document.createElement('canvas'); c.width = Math.round(w0 * k); c.height = Math.round(h0 * k);
-  const g = c.getContext('2d', { willReadFrequently: true }); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(bmp, 0, 0, c.width, c.height);
-  const d = g.getImageData(0, 0, c.width, c.height), p = d.data; let lo = 255, hi = 0; const hist = new Uint32Array(256);
-  for (let i = 0; i < p.length; i += 4) { const y = (p[i] * 299 + p[i + 1] * 587 + p[i + 2] * 114) / 1000 | 0; p[i] = y; hist[y]++; }
-  let acc = 0, n = p.length / 4; for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc > n * 0.01 && lo === 255) lo = v; if (acc > n * 0.99) { hi = v; break; } }
-  const span = Math.max(40, hi - lo);
-  for (let i = 0; i < p.length; i += 4) { const v = Math.max(0, Math.min(255, (p[i] - lo) * 255 / span)); p[i] = p[i + 1] = p[i + 2] = v; }
-  g.putImageData(d, 0, 0); return c;
+  const w0 = bmp.width, h0 = bmp.height, k = Math.min(2.2, maxW / w0, maxW * 2 / h0), W = Math.round(w0 * k), H = Math.round(h0 * k);
+  const src = document.createElement('canvas'); src.width = W; src.height = H;
+  const sg = src.getContext('2d', { willReadFrequently: true }); sg.fillStyle = '#fff'; sg.fillRect(0, 0, W, H); sg.drawImage(bmp, 0, 0, W, H);
+  const px = sg.getImageData(0, 0, W, H).data, n = W * H, lum = new Uint8ClampedArray(n), dark = new Uint8ClampedArray(n);
+  for (let i = 0, j = 0; j < n; i += 4, j++) { const r = px[i], g = px[i + 1], b = px[i + 2]; lum[j] = (r * 299 + g * 587 + b * 114) / 1000; dark[j] = Math.min(r, g, b); }
+  const ink = new Uint8ClampedArray(n), v = new Array(9);   // 3x3 median of the darkest channel
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    if (!x || !y || x === W - 1 || y === H - 1) { ink[y * W + x] = dark[y * W + x]; continue; }
+    let q = 0; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) v[q++] = dark[(y + dy) * W + x + dx];
+    v.sort((p, r) => p - r); ink[y * W + x] = v[4];
+  }
+  const canvasOf = (arr, hiCut) => {
+    const hist = new Uint32Array(256); for (let j = 0; j < n; j++) hist[arr[j]]++;
+    let lo = 255, hi = 0, acc = 0; for (let t = 0; t < 256; t++) { acc += hist[t]; if (acc > n * 0.01 && lo === 255) lo = t; if (acc > n * hiCut) { hi = t; break; } }
+    const span = Math.max(40, hi - lo), c = document.createElement('canvas'); c.width = W; c.height = H;
+    const g = c.getContext('2d'), d = g.createImageData(W, H), o = d.data;
+    for (let j = 0, i = 0; j < n; j++, i += 4) { const t = Math.max(0, Math.min(255, (arr[j] - lo) * 255 / span)); o[i] = o[i + 1] = o[i + 2] = t; o[i + 3] = 255; }
+    g.putImageData(d, 0, 0); return c;
+  };
+  return { grey: canvasOf(lum, 0.99), ink: canvasOf(ink, 0.99) };
 }
 
 // a turned (and smaller) copy: strips print the medicine name and the expiry sideways, often in big letters
@@ -50,24 +63,27 @@ export async function readPhoto(file, progress, score = () => ({ salts: 1, brand
   const [w, img] = await Promise.all([worker(), prep(file)]);
   const keep = []; let first = '', got = { salts: 0, brand: false, exp: false };
   const words = t => (t.match(/[A-Za-z]{4,}/g) || []).length;   // how much real writing a pass found (which way up the strip is)
-  const pass = async (deg, psm, size, say) => {
+  const done = () => got.salts && got.exp;
+  // thr: '2' = Sauvola (patch by patch: glare and shade on foil), '0' = Otsu (one cut: clean on the ink copy)
+  const pass = async (canvas, deg, psm, size, thr, say) => {
     label = say; progress?.(label, 0);
-    await w.setParameters({ tessedit_pageseg_mode: psm });
-    const { data } = await w.recognize(size ? turned(img, deg, size) : img);
+    await w.setParameters({ tessedit_pageseg_mode: psm, thresholding_method: thr });
+    const { data } = await w.recognize(size || deg ? turned(canvas, deg, size || 1800) : canvas);
     if (!first) first = data.text;
     const sc = score(data.text);
     if (sc.salts || sc.brand || sc.exp) { keep.push(data.text); got = score(keep.join('\n')); }
     return data.text;
   };
   try {
-    await pass(0, '6', 0, 'Reading the medicine');
-    if (!(got.salts && got.exp)) {
+    await pass(img.grey, 0, '6', 0, '2', 'Reading the medicine');
+    if (!got.exp) await pass(img.ink, 0, '11', 0, '0', 'Reading the expiry date');
+    if (!done()) {
       // the strip's sideways writing: both ways at a middle size, then the way that had real words again smaller (big letters read better small)
-      const a = await pass(90, '11', 1100, 'Reading the sideways writing');
-      const b = got.salts && got.exp ? '' : await pass(270, '11', 1100, 'Reading the sideways writing');
-      if (!(got.salts && got.exp)) await pass(words(a) >= words(b) ? 90 : 270, '11', 650, 'Reading the big letters');
-      if (!(got.salts && got.exp)) await pass(0, '11', 1100, 'Reading the small print');
+      const a = await pass(img.grey, 90, '11', 1100, '2', 'Reading the sideways writing');
+      const b = done() ? '' : await pass(img.grey, 270, '11', 1100, '2', 'Reading the sideways writing');
+      if (!done()) await pass(img.grey, words(a) >= words(b) ? 90 : 270, '11', 650, '2', 'Reading the big letters');
+      if (!done()) await pass(img.grey, 0, '11', 1100, '2', 'Reading the small print');
     }
-  } finally { await w.setParameters({ tessedit_pageseg_mode: '6' }).catch(() => { }); onProg = null; }
+  } finally { await w.setParameters({ tessedit_pageseg_mode: '6', thresholding_method: '2' }).catch(() => { }); onProg = null; }
   return keep.length ? keep.join('\n') : first;
 }
