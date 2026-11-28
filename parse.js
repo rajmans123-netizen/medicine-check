@@ -4,7 +4,8 @@
 // are that close to each other (cetirizine / levocetirizine stay exact).
 import { SALTS, BRANDS, saltByName } from './salts.js';
 
-const fold = s => String(s || '').toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
+// lower case, accents off, one character in for one character out (so marks found here line up with the original text)
+const fold = s => String(s || '').split('').map(c => { const d = c.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, ''); return d.length === 1 ? d : (d[0] || ' '); }).join('')
   .replace(/[|]/g, 'l').replace(/[®™©]/g, ' ').replace(/(?<=[a-z])0(?=[a-z])/g, 'o').replace(/(?<=[a-z])1(?=[a-z])/g, 'l').replace(/(?<=[a-z])5(?=[a-z])/g, 's');
 // words with where they start in the folded text; letters and digits split apart ("paracetamol650mg" -> paracetamol 650 mg)
 function tokens(t) {
@@ -123,7 +124,7 @@ export function read(text) {
   const salts = [];
   for (const h of hits.filter(h => h.kind === 'salt')) {
     const line = t.slice(h.b, (t.indexOf('\n', h.b) + 1 || t.length + 1) - 1).slice(0, 60);
-    const m = line.match(/^[^\n]*?(\d+(?:\.\d+)?)\s*(mg|mcg|µg|ug|g|iu|i\.u\.|[1lj]u|%\s*w\/w|%\s*w\/v|%|ml|lac|million|billion|mo|ma|rng|mq|m9)\b/);
+    const m = line.match(/^[^\n]*?(\d+(?:\.\d+)?)\s*(mg|mcg|µg|ug|gm|g|iu|i\.u\.|[1lj]u|%\s*w\/w|%\s*w\/v|%|ml|lac|million|billion|mo|ma|rng|mq|m9)\b/);
     const before = m ? line.slice(0, m.index) : '';
     const strength = m && !hits.some(o => o.kind === 'salt' && o.salt !== h.salt && o.a > h.b && o.a < h.b + (m.index || 0)) && !/[a-z]{3,}\s*:/.test(before) ? unit(m[1], m[2]) : '';
     const have = salts.find(s => s.salt === h.salt);
@@ -140,6 +141,16 @@ export function read(text) {
     expiry: expiry(raw), marks: hits.map(h => ({ a: h.a, b: h.b, kind: h.kind })), folded: t,
   };
 }
+// the name to show: the brand as printed plus the number after it ("Dolo 650"), else the salts
+export function title(r) {
+  const bm = r.marks.find(m => m.kind === 'brand');
+  if (r.brand && bm) { const n = r.folded.slice(bm.b, bm.b + 10).match(/^[\s\-–]*(\d{2,4})(?!\s*(?:mg|mcg|ml|g|iu|%))\b/); return r.brand + (n ? ' ' + n[1] : ''); }
+  if (r.brand) return r.brand;
+  const ss = r.salts; if (!ss.length) return '';
+  return ss.length === 1 ? ss[0].salt.name + (ss[0].strength ? ' ' + ss[0].strength : '') : ss.slice(0, 3).map(s => s.salt.name).join(' + ') + (ss.length > 3 ? ' + more' : '');
+}
+// the same medicine scanned twice: same name and the same salts
+export const sameMedicine = (a, b) => title(a) === title(b) && a.salts.map(s => s.salt.id).sort().join() === b.salts.map(s => s.salt.id).sort().join();
 // a typed name: a brand ("dolo 650") or a salt ("paracetamol")
 export function lookup(q) {
   const r = read(q); if (r.salts.length) return r;
@@ -147,11 +158,16 @@ export function lookup(q) {
   if (b && b.salts.length) return { ...r, salts: b.salts.map(s => ({ salt: s, strength: '' })), fromBrand: true, brand: b.name };
   return r;
 }
-// two or more medicines in the box with the same salt, or two different NSAID painkillers
+// two or more medicines in the box with the same salt, or two different NSAID painkillers. Only for things you swallow, and only where
+// doubling up matters: creams, balms and drops, vitamins, probiotics, antacids and helper ingredients (caffeine, menthol…) are left out.
+const SAFE_TWICE = new Set(['vitamin', 'probiotic', 'ors']);
+const SAFE_SALTS = new Set(['Caffeine', 'Menthol', 'Camphor', 'Eucalyptus oil', 'Methyl salicylate', 'Linseed oil', 'Capsaicin', 'Simethicone', 'Aluminium hydroxide',
+  'Magnesium hydroxide', 'Magnesium trisilicate', 'Magnesium aluminium silicate', 'Magaldrate', 'Sodium bicarbonate', 'Sodium alginate', 'Peppermint oil',
+  'Serratiopeptidase', 'Trypsin-chymotrypsin', 'Bromelain', 'Rutoside', 'Ammonium chloride', 'Ispaghula (isabgol)']);
 export function overlaps(items) {
-  const out = [], by = new Map();
+  const out = [], by = new Map(); items = items.filter(it => !it.external);
   for (const it of items) for (const s of it.salts || []) { const id = s.salt.id; if (!by.has(id)) by.set(id, []); if (!by.get(id).includes(it)) by.get(id).push(it); }
-  for (const [id, its] of by) if (its.length > 1) { const salt = SALTS[id]; if (salt.group !== 'vitamin' && salt.group !== 'probiotic') out.push({ salt, items: its, kind: 'same' }); }
+  for (const [id, its] of by) if (its.length > 1) { const salt = SALTS[id]; if (!SAFE_TWICE.has(salt.group) && !SAFE_SALTS.has(salt.name)) out.push({ salt, items: its, kind: 'same' }); }
   const nsaid = items.filter(it => (it.salts || []).some(s => s.salt.what === 'Painkiller (NSAID)'));
   const kinds = new Set(nsaid.flatMap(it => it.salts.filter(s => s.salt.what === 'Painkiller (NSAID)').map(s => s.salt.id)));
   if (nsaid.length > 1 && kinds.size > 1) out.push({ kind: 'nsaid', items: nsaid });

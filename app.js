@@ -1,34 +1,28 @@
 // Medicine Check: scan a strip or box, see what it's used for, before or after food, and if it's expired; keep a list of your medicine box
 // that flags expired strips and the same medicine twice. The photo is read in this page (ocr.js); nothing is sent anywhere.
-import { read, lookup, expiryState, overlaps } from './parse.js';
+import { read, lookup, expiryState, overlaps, title, sameMedicine } from './parse.js';
 import { GROUPS } from './salts.js';
 import { readPhoto, warmUp } from './ocr.js';
 const $ = id => document.getElementById(id);
 const store = { get(k, d) { try { const v = localStorage.getItem('mc.' + k); return v == null ? d : JSON.parse(v); } catch { return d; } }, set(k, v) { try { localStorage.setItem('mc.' + k, JSON.stringify(v)); } catch { } } };
-const S = { text: '', typed: false, r: null, boxId: null };
+const S = { text: '', typed: false, r: null };
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 function toast(t) { document.querySelectorAll('.toast').forEach(x => x.remove()); const e = el('div', 'toast', t); document.body.append(e); setTimeout(() => e.remove(), 2600); }
 function show(id) { for (const s of ['start', 'reading', 'result']) $(s).hidden = s !== id; }
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const when = e => `${MONTHS[e.month - 1]} ${e.year}`;
 const FOOD = { before: 'Before food', after: 'After food', with: 'With food', empty: 'Empty stomach', any: 'With or without food' };
+const HELPER = /helps|booster|in cold tablets|in ors|in multivitamins|in cough syrups|in pain tablets|with enzymes/i;
 
-// ---------------------------------------------------------------- one medicine, from its text
+// ---------------------------------------------------------------- one medicine
 const parse = (text, typed) => typed ? lookup(text) : read(text);
-function title(r) {
-  const bm = r.marks.find(m => m.kind === 'brand');
-  if (r.brand && bm) { const n = r.folded.slice(bm.b, bm.b + 10).match(/^[\s\-–]*(\d{2,4})(?!\s*(?:mg|mcg|ml|g|iu|%))\b/); return r.brand + (n ? ' ' + n[1] : ''); }
-  if (r.brand) return r.brand;
-  const ss = r.salts; if (!ss.length) return '';
-  return ss.length === 1 ? ss[0].salt.name + (ss[0].strength ? ' ' + ss[0].strength : '') : ss.slice(0, 3).map(s => s.salt.name).join(' + ') + (ss.length > 3 ? ' + more' : '');
-}
-function groupsOf(r) { const g = []; for (const s of r.salts) if (!g.includes(s.salt.group)) g.push(s.salt.group); return g; }
+const groupsOf = r => [...new Set(r.salts.map(s => s.salt.group))];
+const strengthName = s => s.salt.name + (s.strength ? ' ' + s.strength : '');
 function food(r) {
   if (r.external) return ['How', 'On the skin only. Don’t swallow'];
   const v = [...new Set(r.salts.map(s => s.salt.food).filter(f => f && f !== 'any'))];
-  if (!v.length) return ['When', r.salts.every(s => s.salt.food === 'any') ? FOOD.any : 'As the label or doctor says'];
   if (v.length === 1) return ['When', FOOD[v[0]]];
-  return ['When', 'As the label or doctor says'];
+  return ['When', !v.length && r.salts.every(s => s.salt.food === 'any') ? FOOD.any : 'As the label or doctor says'];
 }
 function rxLine(r) {
   const rx = r.salts.filter(s => s.salt.rx); if (!rx.length) return '';
@@ -36,83 +30,95 @@ function rxLine(r) {
   if (rx.some(s => /habit-forming/i.test(s.salt.note))) return 'Prescription medicine that can be habit-forming. Only as your doctor prescribed.';
   return 'Prescription medicine: take it only as your doctor prescribed.';
 }
+function usesLine(r) {
+  if (r.salts.length === 1) return r.salts[0].salt.uses;
+  const main = r.salts.filter(s => !HELPER.test(s.salt.uses)), pick = (main.length ? main : r.salts).slice(0, 2);
+  return pick.map(s => s.salt.uses.replace(/\.$/, '')).join('. ') + '.';
+}
+function expText(e, short) {
+  const st = expiryState(e); if (!st) return ['none', short ? 'Expiry?' : 'Not read: check the strip'];
+  if (st.state === 'expired') return ['expired', short ? 'Expired' : `Expired · ${when(e)}`];
+  if (st.state === 'soon') return ['soon', short ? 'Expires ' + MONTHS[e.month - 1] : `Expires ${when(e)}`];
+  return ['ok', short ? 'Till ' + when(e) : `Good till ${when(e)}`];
+}
 function tag(g, small) { const [label, col] = GROUPS[g] || GROUPS.other; const t = el('span', 'tag' + (small ? ' small' : ''), label); t.style.background = col; return t; }
 
+// ---------------------------------------------------------------- the medicine box (saved only on this phone)
+const box = () => store.get('box', []);
+const boxItems = () => box().map(x => ({ ...parse(x.text, x.typed), name: x.name, src: x }));
+const inBox = () => box().find(x => x.text === S.text) || (S.r?.salts.length ? boxItems().find(it => sameMedicine(it, S.r))?.src : null);
+function addToBox() {
+  const r = S.r; if (!r?.salts.length) return;
+  const b = box(), have = inBox();
+  if (have) { store.set('box', b.filter(x => x.id !== have.id)); toast('Removed from your box'); render(); renderBox(); return; }
+  b.unshift({ id: Date.now(), name: title(r), text: S.text, typed: S.typed }); store.set('box', b);
+  renderBox(); show('start'); toast('Added to your medicine box');
+  history.replaceState(null, ''); requestAnimationFrame(() => window.scrollTo({ top: $('box').offsetTop - 12, behavior: 'smooth' }));
+}
+export function renderBox() {
+  const items = boxItems(); $('box').hidden = !items.length; if (!items.length) return;
+  const list = $('boxList'), warn = $('boxWarn'); list.textContent = ''; warn.textContent = '';
+  const rank = it => ({ expired: 0, soon: 1, ok: 2 })[expiryState(it.expiry)?.state] ?? 3;
+  const expired = items.filter(it => rank(it) === 0);
+  if (expired.length) warn.append(el('div', 'warnbox', `${expired.length} ${expired.length > 1 ? 'medicines have' : 'medicine has'} expired: ${expired.map(i => i.name).join(', ')}.`));
+  for (const o of overlaps(items)) {
+    const w = el('div', 'warnbox'); w.append(el('b', '', o.kind === 'same' ? `Same medicine twice: ${o.salt.name.toLowerCase()}. ` : 'Two NSAID painkillers. '), `${o.items.map(i => i.name).join(' and ')}. Don’t take them together.`); warn.append(w);
+  }
+  for (const it of items.sort((x, y) => rank(x) - rank(y))) {
+    const row = el('button', 'item'); row.type = 'button'; row.append(el('b', '', it.name));
+    const u = el('span', 'uses'); for (const g of groupsOf(it)) u.append(tag(g, true)); row.append(u);
+    const [cls, txt] = expText(it.expiry, true); row.append(el('span', 'exp exppill ' + cls, txt));
+    row.onclick = () => useText(it.src.text, it.src.typed); list.append(row);
+  }
+}
+
 // ---------------------------------------------------------------- the result
-export function useText(text, typed = false, boxId = null) {
-  S.text = String(text || '').trim(); S.typed = typed; S.boxId = boxId;
+export function useText(text, typed = false) {
+  S.text = String(text || '').trim(); S.typed = typed;
   if (!S.text) { show('start'); $('typed').hidden = false; toast('Type a medicine name or what the strip says.'); return; }
   render(); show('result'); window.scrollTo({ top: 0 });
   if (history.state?.v !== 'result') history.pushState({ v: 'result' }, '');   // Back from a result goes to the start, not out of the app
 }
 export function render() {
   const r = S.r = parse(S.text, S.typed), found = r.salts.length > 0;
-  $('found').hidden = !found; $('notFound').hidden = found; $('addBtn').disabled = !found;
+  $('found').hidden = !found; $('notFound').hidden = found; $('addBtn').hidden = !found;
   // the text it read, with the medicine words marked (built from text nodes: never treated as HTML)
   const rd = $('rRead'); rd.textContent = ''; let pos = 0;
-  for (const m of r.marks) { if (m.a < pos) continue; rd.append(r.text.slice(pos, m.a)); rd.append(el('mark', '', r.text.slice(m.a, m.b))); pos = m.b; }
-  rd.append(r.text.slice(pos));
-  const inBox = box().find(b => b.text === S.text);
-  $('addBtn').textContent = inBox ? 'In your box ✓' : 'Add to my box';
+  for (const m of r.marks) { if (m.a < pos) continue; rd.append(r.text.slice(pos, m.a), el('mark', '', r.text.slice(m.a, m.b))); pos = m.b; }
+  rd.append(r.text.slice(pos)); $('readWrap').open = !found;
   if (!found) { $('notFoundWhy').textContent = S.typed ? 'Try the generic name printed on the strip, like "Paracetamol" or "Pantoprazole".' : 'Scan the side that says "Each tablet contains", closer and in good light, or type the name.'; return; }
+  const have = inBox(); $('addBtn').textContent = have ? 'Remove from my box' : 'Add to my box'; $('addBtn').classList.toggle('quiet', !!have);
+  // the top card: name, what's in it, used for, expiry, when, prescription
   $('rName').textContent = title(r);
-  $('rWhat').textContent = [r.salts.map(s => s.salt.name + (s.strength ? ' ' + s.strength : '')).join(' + '), r.form].filter(Boolean).join(' · ') + (r.fromBrand ? ' (usual contents — check the strip)' : '');
+  const form = r.form ? r.form[0].toUpperCase() + r.form.slice(1) : '';
+  $('rWhat').textContent = (r.salts.length === 1 ? [strengthName(r.salts[0]), r.form].filter(Boolean).join(' · ') : [form, `${r.salts.length} medicines inside`].filter(Boolean).join(' · ')) + (r.fromBrand ? ' (usual contents: check the strip)' : '');
   const tg = $('rTags'); tg.textContent = ''; for (const g of groupsOf(r)) tg.append(tag(g));
-  $('rUses').textContent = r.salts.length === 1 ? r.salts[0].salt.uses : r.salts.filter(s => !/helps|booster|in cold tablets|in ors|in multivitamins/i.test(s.salt.uses)).slice(0, 2).map(s => s.salt.uses).join('. ') + '.';
-  const e = r.expiry, st = expiryState(e), ex = $('rExp');
-  ex.className = 'chip exp-' + (st ? st.state : 'none'); ex.textContent = '';
-  ex.append(el('span', '', 'Expiry'), st ? (st.state === 'expired' ? `Expired · ${when(e)}` : st.state === 'soon' ? `Expires ${when(e)}` : `Good till ${when(e)}`) : 'Not read: check the strip');
+  $('rUses').textContent = usesLine(r);
+  const [cls, txt] = expText(r.expiry), ex = $('rExp'); ex.className = 'chip exp-' + cls; ex.textContent = ''; ex.append(el('span', '', 'Expiry'), txt);
   const [fl, fv] = food(r); $('rFood').textContent = ''; $('rFood').append(el('span', '', fl), fv);
   const rx = rxLine(r); $('rRx').hidden = !rx; $('rRxText').textContent = rx;
-  // notes: expired, the same medicine already in the box, then each salt's own note
+  // notes: expired, the same medicine already in the box, then each medicine's own note (named when there are several)
   const notes = $('rNotes'); notes.textContent = '';
-  if (st?.state === 'expired') notes.append(el('div', 'note', 'Expired: don’t take it. It may not work, and some old medicines can harm. Many chemists take old strips back.'));
-  const shared = new Set();
-  for (const o of overlaps([{ ...r, me: true }, ...box().filter(b => b.text !== S.text).map(b => ({ ...parse(b.text, b.typed), name: b.name }))]).filter(o => o.items.some(i => i.me))) {
+  if (cls === 'expired') notes.append(el('div', 'note', 'Expired: don’t take it. It may not work, and some old medicines can harm. Many chemists take old strips back.'));
+  const shared = new Set(), others = boxItems().filter(it => it.src.text !== S.text && !sameMedicine(it, r));
+  for (const o of overlaps([{ ...r, me: true }, ...others]).filter(o => o.items.some(i => i.me))) {
     if (o.salt) shared.add(o.salt.id);
-    const others = o.items.filter(i => !i.me).map(i => i.name);
-    notes.append(el('div', 'note', o.kind === 'same' ? `${others.join(' and ')} in your box also ${others.length > 1 ? 'have' : 'has'} ${o.salt.name.toLowerCase()}. Don’t take them together.` : `${others.join(' and ')} in your box ${others.length > 1 ? 'are' : 'is'} also an NSAID painkiller. Don’t take two together.`));
+    const names = o.items.filter(i => !i.me).map(i => i.name), many = names.length > 1;
+    notes.append(el('div', 'note', o.kind === 'same' ? `${names.join(' and ')} in your box also ${many ? 'have' : 'has'} ${o.salt.name.toLowerCase()}. Don’t take them together.` : `${names.join(' and ')} in your box ${many ? 'are' : 'is'} also an NSAID painkiller. Don’t take two together.`));
   }
   const seen = new Set();
-  for (const s of r.salts.filter(s => !shared.has(s.salt.id) && s.salt.note)) {   // with several medicines inside, say which one each note is about
-    if (seen.has(s.salt.note)) continue; seen.add(s.salt.note);
-    const d = el('div', 'note'); if (r.salts.length > 1) d.append(el('b', '', s.salt.name + ': ')); d.append(r.salts.length > 1 ? s.salt.note[0].toLowerCase() + s.salt.note.slice(1) : s.salt.note); notes.append(d);
-  }   // a salt already flagged as 'in your box twice' doesn't need its general note too
-  // what's inside
-  $('rInsideT').textContent = r.salts.length > 1 ? `What's inside (${r.salts.length} medicines)` : "What's inside";
-  const ins = $('rSalts'); ins.textContent = '';
   for (const s of r.salts) {
+    if (!s.salt.note || shared.has(s.salt.id) || seen.has(s.salt.note) || (r.external && /stomach|skin only/i.test(s.salt.note))) continue; seen.add(s.salt.note);   // a gel doesn't upset the stomach; 'skin only' is already on the card
+    const d = el('div', 'note'); if (r.salts.length > 1) d.append(el('b', '', s.salt.name + ': '), s.salt.note[0].toLowerCase() + s.salt.note.slice(1)); else d.append(s.salt.note); notes.append(d);
+  }
+  // what's inside: only for combinations (one medicine is already said in full on the card)
+  $('rInside').hidden = r.salts.length < 2; $('rInsideT').textContent = `What's inside (${r.salts.length})`;
+  const ins = $('rSalts'); ins.textContent = '';
+  if (r.salts.length > 1) for (const s of r.salts) {
     const d = el('div', 'salt'); d.style.borderLeftColor = (GROUPS[s.salt.group] || GROUPS.other)[1];
-    const h = el('div'); h.append(el('b', '', s.salt.name)); if (s.strength) h.append(' ', el('span', 'st', s.strength)); d.append(h);
-    d.append(el('div', 'k', s.salt.what + (s.salt.food && s.salt.food !== 'any' && r.salts.length > 1 && !r.external ? ' · ' + FOOD[s.salt.food].toLowerCase() : '')), el('p', '', s.salt.uses));
-    ins.append(d);
-  }
-}
-
-// ---------------------------------------------------------------- the medicine box (saved on this phone)
-const box = () => store.get('box', []);
-function addToBox() {
-  const r = S.r; if (!r?.salts.length) return;
-  const b = box(); if (b.some(x => x.text === S.text)) { renderBox(); show('start'); return; }
-  b.unshift({ id: Date.now(), name: title(r), text: S.text, typed: S.typed }); store.set('box', b);
-  $('addBtn').textContent = 'In your box ✓'; toast('Added to your medicine box'); renderBox();
-}
-export function renderBox() {
-  const b = box(); $('box').hidden = !b.length; if (!b.length) return;
-  const items = b.map(x => ({ ...parse(x.text, x.typed), name: x.name, src: x })), list = $('boxList'), warn = $('boxWarn');
-  list.textContent = ''; warn.textContent = '';
-  const st = it => expiryState(it.expiry), rank = it => ({ expired: 0, soon: 1 })[st(it)?.state] ?? 2;
-  const expired = items.filter(it => st(it)?.state === 'expired');
-  if (expired.length) warn.append(el('div', 'warnbox', `${expired.length} ${expired.length > 1 ? 'medicines have' : 'medicine has'} expired: ${expired.map(i => i.name).join(', ')}.`));
-  for (const o of overlaps(items)) {
-    const w = el('div', 'warnbox'); w.append(el('b', '', o.kind === 'same' ? `Same medicine twice: ${o.salt.name.toLowerCase()}. ` : 'Two NSAID painkillers. '),
-      `${o.items.map(i => i.name).join(' and ')}. Don’t take them together.`); warn.append(w);
-  }
-  for (const it of items.sort((x, y) => rank(x) - rank(y))) {
-    const row = el('button', 'item'); row.type = 'button'; row.append(el('b', '', it.name));
-    const u = el('span', 'uses'); for (const g of groupsOf(it)) u.append(tag(g, true)); row.append(u);
-    const s = st(it); row.append(el('span', 'exp exppill ' + (s ? s.state : 'none'), s ? (s.state === 'expired' ? 'Expired' : s.state === 'soon' ? 'Expires ' + MONTHS[it.expiry.month - 1] : 'Till ' + when(it.expiry)) : 'Expiry?'));
-    row.onclick = () => useText(it.src.text, it.src.typed, it.src.id); list.append(row);
+    const h = el('div'); h.append(el('b', '', s.salt.name)); if (s.strength) h.append(' ', el('span', 'st', s.strength));
+    const k = s.salt.what + (s.salt.food && s.salt.food !== 'any' && !r.external ? ' · ' + FOOD[s.salt.food].toLowerCase() : '');
+    d.append(h, el('div', 'k', k), el('p', '', s.salt.uses)); ins.append(d);
   }
 }
 
@@ -120,10 +126,8 @@ export function renderBox() {
 const looksRight = t => read(t).salts.length > 0;
 async function fromPhoto(file) {
   show('reading'); $('photo').src = URL.createObjectURL(file); $('readSay').textContent = 'Getting the reader ready…';
-  try {
-    const text = await readPhoto(file, (what, p) => { $('readSay').textContent = `${what}… ${Math.round((p || 0) * 100)}%`; }, looksRight);
-    useText(text, false);
-  } catch (e) { show('start'); toast(e.message || 'Could not read that photo. Type the name instead.'); }
+  try { useText(await readPhoto(file, (what, p) => { $('readSay').textContent = `${what}… ${Math.round((p || 0) * 100)}%`; }, looksRight), false); }
+  catch (e) { show('start'); toast(e.message || 'Could not read that photo. Type the name instead.'); }
 }
 const SAMPLES = [
   ['Dolo 650', 'DOLO-650\nParacetamol Tablets IP 650 mg\nEach uncoated tablet contains:\nParacetamol IP 650 mg\nB.No. DOBS3971 MFG.DT.08/2024 EXP.DT.07/2028'],
@@ -139,17 +143,16 @@ $('pick').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if
 $('scanBtn').addEventListener('pointerdown', () => warmUp());
 $('typeBtn').onclick = () => { $('typed').hidden = !$('typed').hidden; $('samples').hidden = true; if (!$('typed').hidden) $('typedText').focus(); };
 $('typedGo').onclick = () => { const t = $('typedText').value.trim(); useText(t, t.length < 40 && !/\n/.test(t)); };
+$('typedText').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && $('typedText').value.length < 40) { e.preventDefault(); $('typedGo').onclick(); } });
 $('sampleBtn').onclick = () => { $('samples').hidden = !$('samples').hidden; $('typed').hidden = true; };
 $('addBtn').onclick = addToBox;
 $('againBtn').onclick = () => $('scanBtn').onclick();
-$('homeBtn').onclick = () => { renderBox(); show('start'); window.scrollTo({ top: $('box').hidden ? 0 : $('box').offsetTop - 10 }); };
 $('clearBox').onclick = () => { if (confirm('Remove every medicine from your box list? (This only clears the list on this phone.)')) { store.set('box', []); renderBox(); } };
 $('fixBtn').onclick = () => { show('start'); $('samples').hidden = true; $('typed').hidden = false; $('typedText').value = S.text; $('typed').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
 $('shareBtn').onclick = async () => {
-  const r = S.r; if (!r) return; const link = location.origin + location.pathname.replace(/index\.html$/, ''), st = expiryState(r.expiry);
-  const lines = r.salts.length ? [`${title(r)}: ${r.salts.length === 1 ? r.salts[0].salt.uses.toLowerCase() : groupsOf(r).map(g => GROUPS[g][0].toLowerCase()).join(', ')}`,
-    r.salts.map(s => s.salt.name + (s.strength ? ' ' + s.strength : '')).join(' + '),
-    st ? (st.state === 'expired' ? `⚠️ EXPIRED (${when(r.expiry)}). Don't take it.` : `Expiry: ${when(r.expiry)}`) : '', food(r)[1], rxLine(r)].filter(Boolean) : ['Medicine Check'];
+  const r = S.r; if (!r) return; const link = location.origin + location.pathname.replace(/index\.html$/, '');
+  const lines = r.salts.length ? [`${title(r)}: ${usesLine(r).replace(/\.$/, '').toLowerCase()}`, r.salts.map(strengthName).join(' + '),
+    expiryState(r.expiry)?.state === 'expired' ? `⚠️ EXPIRED (${when(r.expiry)}). Don't take it.` : r.expiry ? `Expiry: ${when(r.expiry)}` : '', food(r)[1], rxLine(r)].filter(Boolean) : ['Medicine Check'];
   const text = `${lines.join('\n')}\n\nCheck any medicine free: ${link}`;
   if (navigator.share) { try { await navigator.share({ text }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   try { await navigator.clipboard.writeText(text); toast('Copied. Paste it in your family chat.'); return; } catch { }
