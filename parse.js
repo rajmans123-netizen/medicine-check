@@ -46,13 +46,26 @@ function patterns() {
 }
 const COMMON = new Set(['tablet', 'tablets', 'capsule', 'capsules', 'contains', 'colour', 'color', 'excipients', 'store', 'protect', 'children', 'dosage', 'directed',
   'physician', 'manufactured', 'marketed', 'limited', 'pharma', 'pharmaceuticals', 'warning', 'schedule', 'prescription', 'medical', 'practitioner', 'retail', 'mixture']);
+let PREFIX = null;   // how many medicine words start with each 7+ letter beginning
+function uniquePrefix(tok) {
+  if (!PREFIX) { PREFIX = new Map(); for (const p of patterns().list) if (p.kind === 'salt' && p.toks.length === 1 && p.toks[0].length >= 10) for (let k = 7; k < p.toks[0].length; k++) { const pre = p.toks[0].slice(0, k); PREFIX.set(pre, (PREFIX.get(pre) || 0) + 1); } }
+  return PREFIX.get(tok) === 1;
+}
 function wordHit(tok, pw, exact) {
   if (tok === pw) return true;
+  if (tok.length >= 7 && pw.length >= 10 && pw.startsWith(tok) && uniquePrefix(tok)) return true;   // a long name cut off at the photo's edge (ondanse -> ondansetron)
   if (pw.length < 6 || exact.has(pw) || COMMON.has(tok) || tok[0] !== pw[0]) return false;
   if (tok.length > pw.length + 1 && tok.startsWith(pw) && GLUE.includes(tok.slice(pw.length))) return true;
   return lev(tok, pw, allow(pw)) <= allow(pw);
 }
 
+// a brand word: exact; a one-word brand of 5+ letters can also have up to 4 letters stuck on (ondememd: the (R) read as E) or be one letter off (7+ letters)
+function brandWord(tok, bw, n) {
+  if (tok === bw) return true;
+  if (n > 1 || bw.length < 5 || /\d/.test(bw) || tok[0] !== bw[0]) return false;
+  if (tok.startsWith(bw) && tok.length - bw.length <= 4) return true;
+  return bw.length >= 7 && lev(tok, bw, 1) <= 1;
+}
 // ---------------------------------------------------------------- reading the text
 const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, sept: 9, oct: 10, nov: 11, dec: 12 };
 const yr = y => (y = +y, y < 100 ? 2000 + y : y);
@@ -67,6 +80,25 @@ function dates(raw) {   // every month/year date in the text, with the word in f
     const label = m[1] ? (/^(exp|e\.?\s?d|use|best)/.test(m[1]) ? 'exp' : 'mfg') : '';
     out.push({ month, year, label, at: m.index });
   }
+  // after an EXP / MFG label the printer's dotted dates come out loose: "EXP 11 2027", "EXP.112027", "FXP.11/27", "Exp.Dt: 1 1/2027", "EXP O7/2O28".
+  // Read the few characters after each label with looser rules (they're only trusted because of the label).
+  const LBL = /(?<![a-z])(exp(?:iry)?|[ef]\s?[xk]\s?p|use\s*(?:before|by)|best\s*before|mf[gdo9]|mfd|manufactured|mfg)(?![a-z]{2})/g; let L;
+  while ((L = LBL.exec(t))) {
+    let w = t.slice(L.index + L[0].length, L.index + L[0].length + 22).replace(/^\W{0,4}(?:date|dt|d)?\W{0,4}/, '');
+    const name = w.match(/^(jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\W{0,3}(\d{4}|\d{2})(?!\d)/);
+    let month, year;
+    if (name) { month = MON[name[1]]; year = yr(name[2]); }
+    else {
+      w = w.replace(/[o]/g, '0').replace(/[il|!]/g, '1').replace(/(\d)\s(?=\d)/g, '$1');   // letters the reader puts in numbers; "1 1/2027" -> "11/2027"
+      const m2 = w.match(/^(\d{1,2})\s*[\/\-.,]\s*(\d{4}|\d{2})(?!\d)/) || w.match(/^(\d{2})(\d{4}|\d{2})(?!\d)/);
+      if (m2) { month = +m2[1]; year = yr(m2[2]); }
+    }
+    if (!month || month > 12 || year < 2000 || year > 2045) continue;
+    const label = /^(e|f|use|best)/.test(L[1]) ? 'exp' : 'mfg', at = L.index;
+    if (!out.some(d => d.month === month && d.year === year && Math.abs(d.at - at) < 30)) out.push({ month, year, label, at });
+    else for (const d of out) if (d.month === month && d.year === year && !d.label) d.label = label;
+  }
+  out.sort((x, y) => x.at - y.at);
   // a label on its own line just above or before the date ("EXP.\n06/2026"): look back a few characters
   for (const d of out) if (!d.label) { const back = t.slice(Math.max(0, d.at - 16), d.at); if (/exp|e\.d|use\s*b/.test(back)) d.label = 'exp'; else if (/mf[gd]|mfd|manuf/.test(back)) d.label = 'mfg'; }
   return out;
@@ -111,7 +143,7 @@ export function read(text) {
     for (let i = 0; i + n <= toks.length; i++) {
       if (used[i]) continue;
       let ok = true;
-      for (let k = 0; k < n && ok; k++) ok = !used[i + k] && (p.kind === 'brand' ? toks[i + k].w === p.toks[k] : wordHit(toks[i + k].w, p.toks[k], exact));
+      for (let k = 0; k < n && ok; k++) ok = !used[i + k] && (p.kind === 'brand' ? brandWord(toks[i + k].w, p.toks[k], n) : wordHit(toks[i + k].w, p.toks[k], exact));
       if (!ok) continue;
       if (p.kind === 'salt' && NEEDS[p.salt.name] && !NEEDS[p.salt.name].test(t)) continue;
       if (p.kind === 'brand' && p.toks.length === 1 && p.toks[0].length < 4 && !/\d/.test(t.slice(toks[i].b, toks[i].b + 6))) continue;   // short brands ("Pan", "Mox") only with a strength after them

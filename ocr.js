@@ -10,7 +10,8 @@ function worker() {
   if (!workerP) workerP = (async () => {
     if (!window.Tesseract) await loadScript(TJS);
     const w = await window.Tesseract.createWorker('eng', 1, { logger: m => onProg && onProg(m) });
-    await w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1' });
+    // Sauvola thresholding decides dark/light patch by patch: shiny foil has glare in one corner and shade in another
+    await w.setParameters({ tessedit_pageseg_mode: '6', preserve_interword_spaces: '1', thresholding_method: '2' });
     return w;
   })().catch(e => { workerP = null; throw e; });
   return workerP;
@@ -34,17 +35,39 @@ async function prep(file, maxW = 1800) {
   g.putImageData(d, 0, 0); return c;
 }
 
-// psm 6 (one block of text) first; if that finds no medicine words, psm 11 (scattered text: a box front, a tilted strip)
-export async function readPhoto(file, progress, looksRight = () => true) {
-  onProg = m => { if (m.status === 'recognizing text') progress?.('Reading the medicine', m.progress); else if (/loading|initializ/.test(m.status)) progress?.('Getting the reader ready (first time only)', m.progress); };
-  progress?.('Getting the reader ready', 0);
+// a turned (and smaller) copy: strips print the medicine name and the expiry sideways, often in big letters
+function turned(src, deg, maxSide) {
+  const k = Math.min(1, maxSide / Math.max(src.width, src.height)), w = Math.round(src.width * k), h = Math.round(src.height * k);
+  const c = document.createElement('canvas'); [c.width, c.height] = deg % 180 ? [h, w] : [w, h];
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.translate(c.width / 2, c.height / 2); g.rotate(deg * Math.PI / 180); g.drawImage(src, -w / 2, -h / 2, w, h); return c;
+}
+// Reads the photo the normal way first. If that finds no medicine name, or no expiry, it tries the photo turned sideways both ways
+// (and a scattered-text pass), keeping the text from every pass that found something. score(text) -> { salts, brand, exp }.
+export async function readPhoto(file, progress, score = () => ({ salts: 1, brand: false, exp: true })) {
+  onProg = m => { if (m.status === 'recognizing text') progress?.(label, m.progress); else if (/loading|initializ/.test(m.status)) progress?.('Getting the reader ready (first time only)', m.progress); };
+  let label = 'Getting the reader ready'; progress?.(label, 0);
   const [w, img] = await Promise.all([worker(), prep(file)]);
-  let { data } = await w.recognize(img); let text = data.text;
-  if (!looksRight(text)) {
-    progress?.('Reading it another way', 0);
-    await w.setParameters({ tessedit_pageseg_mode: '11' });
-    try { const r2 = await w.recognize(img); if (looksRight(r2.data.text)) text = r2.data.text; else text += '\n' + r2.data.text; }
-    finally { await w.setParameters({ tessedit_pageseg_mode: '6' }); }
-  }
-  onProg = null; return text;
+  const keep = []; let first = '', got = { salts: 0, brand: false, exp: false };
+  const words = t => (t.match(/[A-Za-z]{4,}/g) || []).length;   // how much real writing a pass found (which way up the strip is)
+  const pass = async (deg, psm, size, say) => {
+    label = say; progress?.(label, 0);
+    await w.setParameters({ tessedit_pageseg_mode: psm });
+    const { data } = await w.recognize(size ? turned(img, deg, size) : img);
+    if (!first) first = data.text;
+    const sc = score(data.text);
+    if (sc.salts || sc.brand || sc.exp) { keep.push(data.text); got = score(keep.join('\n')); }
+    return data.text;
+  };
+  try {
+    await pass(0, '6', 0, 'Reading the medicine');
+    if (!(got.salts && got.exp)) {
+      // the strip's sideways writing: both ways at a middle size, then the way that had real words again smaller (big letters read better small)
+      const a = await pass(90, '11', 1100, 'Reading the sideways writing');
+      const b = got.salts && got.exp ? '' : await pass(270, '11', 1100, 'Reading the sideways writing');
+      if (!(got.salts && got.exp)) await pass(words(a) >= words(b) ? 90 : 270, '11', 650, 'Reading the big letters');
+      if (!(got.salts && got.exp)) await pass(0, '11', 1100, 'Reading the small print');
+    }
+  } finally { await w.setParameters({ tessedit_pageseg_mode: '6' }).catch(() => { }); onProg = null; }
+  return keep.length ? keep.join('\n') : first;
 }

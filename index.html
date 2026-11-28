@@ -72,6 +72,8 @@ h1 { margin: 18px 0 6px; font: 800 34px/1.06 'Sora', sans-serif; letter-spacing:
 .chip.exp-soon { background: var(--warnbg); color: #6A3E00; border: 2px solid #F0B33C; }
 .chip.exp-ok { background: var(--goodbg); color: var(--good); }
 .chip.exp-none, .chip.food { background: var(--tealbg); color: var(--teal); }
+.chip.exp-none { cursor: pointer; border: 2px dashed #8CC7CC; }
+.exppick { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
 .exppill { display: inline-block; border-radius: 99px; padding: 3px 9px; font-size: 12.5px; font-weight: 800; white-space: nowrap; }
 .exppill.expired { background: var(--bad); color: #fff; } .exppill.soon { background: #FFE6A8; color: #6A3E00; } .exppill.ok { background: var(--goodbg); color: var(--good); } .exppill.none { background: #EEF2F2; color: var(--soft); }
 .rx { margin-top: 10px; display: flex; gap: 10px; align-items: flex-start; background: #FFF0F3; border: 1.5px solid #F3B9C6; color: #7A1230; border-radius: 14px; padding: 10px 12px; font-size: 14.5px; font-weight: 700; }
@@ -165,6 +167,7 @@ footer a { color: inherit; }
         <div class="tags" id="rTags"></div>
         <div class="usesline" id="rUses"></div>
         <div class="chips"><div class="chip" id="rExp"></div><div class="chip food" id="rFood"></div></div>
+        <input type="month" id="expPick" class="exppick" aria-label="Expiry month">
         <div class="rx" id="rRx" hidden><svg viewBox="0 0 24 24" fill="none" stroke="#7A1230" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 16.5v.5"/></svg><span id="rRxText"></span></div>
       </div>
       <div class="notes" id="rNotes"></div>

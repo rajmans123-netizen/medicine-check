@@ -36,7 +36,7 @@ function usesLine(r) {
   return pick.map(s => s.salt.uses.replace(/\.$/, '')).join('. ') + '.';
 }
 function expText(e, short) {
-  const st = expiryState(e); if (!st) return ['none', short ? 'Expiry?' : 'Not read: check the strip'];
+  const st = expiryState(e); if (!st) return ['none', short ? 'Expiry?' : 'Not read · tap to add'];
   if (st.state === 'expired') return ['expired', short ? 'Expired' : `Expired · ${when(e)}`];
   if (st.state === 'soon') return ['soon', short ? 'Expires ' + MONTHS[e.month - 1] : `Expires ${when(e)}`];
   return ['ok', short ? 'Till ' + when(e) : `Good till ${when(e)}`];
@@ -123,7 +123,7 @@ export function render() {
 }
 
 // ---------------------------------------------------------------- getting a medicine in
-const looksRight = t => read(t).salts.length > 0;
+const looksRight = t => { const r = read(t); return { salts: r.fromBrand ? 0 : r.salts.length, brand: !!r.brand, exp: !!r.expiry }; };   // how much a pass of the reader found
 async function fromPhoto(file) {
   show('reading'); $('photo').src = URL.createObjectURL(file); $('readSay').textContent = 'Getting the reader ready…';
   try { useText(await readPhoto(file, (what, p) => { $('readSay').textContent = `${what}… ${Math.round((p || 0) * 100)}%`; }, looksRight), false); }
@@ -146,6 +146,17 @@ $('typedGo').onclick = () => { const t = $('typedText').value.trim(); useText(t,
 $('typedText').addEventListener('keydown', e => { if (e.key === 'Enter' && !e.shiftKey && $('typedText').value.length < 40) { e.preventDefault(); $('typedGo').onclick(); } });
 $('sampleBtn').onclick = () => { $('samples').hidden = !$('samples').hidden; $('typed').hidden = true; };
 $('addBtn').onclick = addToBox;
+// expiry not read (faint dotted print): pick the month and year; it's added to the medicine's text, so the box keeps it too
+$('rExp').onclick = () => {
+  if (S.r?.expiry) return; const i = $('expPick'); i.value = '';
+  try { i.showPicker(); } catch { const v = prompt('Expiry month and year on the strip, like 07/2027'); const m = v && v.match(/(\d{1,2})\s*[\/\-. ]\s*(\d{2,4})/); if (m) setExpiry(m[1], m[2]); }
+};
+$('expPick').onchange = () => { const v = $('expPick').value; if (v) { const [y, m] = v.split('-'); setExpiry(m, y); } };
+function setExpiry(m, y) {
+  const old = S.text; S.text = `${S.text}\nEXP ${String(m).padStart(2, '0')}/${y}`;
+  const b = box(), it = b.find(x => x.text === old); if (it) { it.text = S.text; store.set('box', b); }
+  render(); renderBox();
+}
 $('againBtn').onclick = () => $('scanBtn').onclick();
 $('clearBox').onclick = () => { if (confirm('Remove every medicine from your box list? (This only clears the list on this phone.)')) { store.set('box', []); renderBox(); } };
 $('fixBtn').onclick = () => { show('start'); $('samples').hidden = true; $('typed').hidden = false; $('typedText').value = S.text; $('typed').scrollIntoView({ behavior: 'smooth', block: 'center' }); };
